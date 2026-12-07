@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from html import escape
 from pathlib import Path
 from typing import Optional, Tuple
 
+import numpy as np
 import openpyxl  # noqa: F401 - Engine pembaca file Excel (.xlsx) untuk pandas
 import pandas as pd
 import plotly.express as px
@@ -259,6 +261,29 @@ def terapkan_gaya_kustom() -> None:
         /* Tabs lebih rapi */
         button[data-baseweb="tab"] {
             font-weight: 600 !important;
+        }
+
+        /* Kartu Ringkasan Temuan Visual */
+        .insight-card {
+            background: rgba(148, 163, 184, 0.06);
+            border: 1px solid rgba(148, 163, 184, 0.22);
+            border-left: 4px solid #10B981;
+            border-radius: 14px;
+            padding: 1.05rem 1.25rem;
+            height: 100%;
+        }
+        .insight-card-alt {
+            border-left-color: #0EA5E9;
+        }
+        .insight-title {
+            font-size: 0.98rem;
+            font-weight: 700;
+            margin-bottom: 0.45rem;
+        }
+        .insight-body {
+            font-size: 0.90rem;
+            line-height: 1.6;
+            opacity: 0.90;
         }
         </style>
         """,
@@ -855,6 +880,492 @@ def buat_scatter_kuadran(
     return fig
 
 
+def tampilkan_ringkasan_temuan(
+    df_focus: pd.DataFrame,
+    tahun_fokus: int,
+    pilihan_provinsi: str,
+) -> None:
+    """Menampilkan ringkasan temuan dinamis dari Treemap & Horizontal Bar Chart."""
+    total_fokus = float(df_focus["Konsumsi_Pangan"].sum())
+    if total_fokus <= 0:
+        return
+
+    grp_agg = (
+        df_focus.groupby("Kelompok_Bahan_Pangan")["Konsumsi_Pangan"]
+        .sum()
+        .sort_values(ascending=False)
+    )
+    kom_agg = (
+        df_focus.groupby("Komoditas")["Konsumsi_Pangan"]
+        .sum()
+        .sort_values(ascending=False)
+    )
+    kab_agg = (
+        df_focus.groupby(["Kabupaten_Kota", "Provinsi"])["Konsumsi_Pangan"]
+        .sum()
+        .sort_values(ascending=False)
+    )
+
+    # Susun Temuan 1: Komposisi Kelompok & Komoditas Utama
+    top_grp_items = [
+        f"<b>{escape(str(nama))}</b> ({format_angka(float(val))} / <b>{float(val) / total_fokus * 100:.2f}%</b>)"
+        for nama, val in grp_agg.head(3).items()
+    ]
+    top3_pct = float(grp_agg.head(3).sum()) / total_fokus * 100.0
+    jumlah_kelompok_aktif = len(grp_agg)
+
+    top_kom_items = [
+        f"<b>{escape(str(nama))}</b> ({format_angka(float(val))} / {float(val) / total_fokus * 100:.2f}%)"
+        for nama, val in kom_agg.head(3).items()
+    ]
+
+    if jumlah_kelompok_aktif >= 3:
+        teks_kelompok = (
+            f"Tiga kelompok utama menguasai <b>{top3_pct:.2f}%</b> dari total konsumsi "
+            f"(<b>{format_angka(total_fokus)}</b>), yaitu {', '.join(top_grp_items[:-1])}, "
+            f"dan {top_grp_items[-1]}."
+        )
+    else:
+        teks_kelompok = (
+            f"Dari total konsumsi <b>{format_angka(total_fokus)}</b>, komposisi "
+            f"kelompok bahan pangan terdiri atas {', '.join(top_grp_items)}."
+        )
+
+    teks_temuan_1 = (
+        f"{teks_kelompok} Pada tingkat komoditas, konsumsi terbesar disumbang oleh "
+        f"{', '.join(top_kom_items[:-1]) + ', dan ' + top_kom_items[-1] if len(top_kom_items) > 1 else top_kom_items[0]}."
+    )
+
+    # Susun Temuan 2: Disparitas & Kekhasan Pangan Lokal Antarwilayah
+    jumlah_kab = len(kab_agg)
+    if jumlah_kab > 1:
+        (kab1, prov1), val1 = kab_agg.index[0], float(kab_agg.iloc[0])
+        (kab2, _), val2 = kab_agg.index[1], float(kab_agg.iloc[1])
+        rata_kab = float(kab_agg.mean())
+        kab_positif = kab_agg[kab_agg > 0]
+        (kab_min, _), val_min = (
+            (kab_positif.index[-1], float(kab_positif.iloc[-1]))
+            if not kab_positif.empty
+            else (kab_agg.index[-1], float(kab_agg.iloc[-1]))
+        )
+
+        # Cek kelompok pangan dominan di wilayah #1
+        grp_kab1 = (
+            df_focus[df_focus["Kabupaten_Kota"] == kab1]
+            .groupby("Kelompok_Bahan_Pangan")["Konsumsi_Pangan"]
+            .sum()
+            .sort_values(ascending=False)
+        )
+        dom_kab1_nama = str(grp_kab1.index[0])
+        dom_kab1_val = float(grp_kab1.iloc[0])
+        dom_agregat_nama = str(grp_agg.index[0])
+
+        if dom_kab1_nama != dom_agregat_nama:
+            catatan_lokal = (
+                f"Berbeda dari pola agregat yang didominasi {escape(dom_agregat_nama)}, "
+                f"konsumsi di {escape(str(kab1))} justru ditopang oleh kelompok "
+                f"<b>{escape(dom_kab1_nama)}</b> ({format_angka(dom_kab1_val)}), "
+                f"yang menunjukkan keragaman pangan pokok lokal antarwilayah."
+            )
+        else:
+            catatan_lokal = (
+                f"Struktur konsumsi di {escape(str(kab1))} sejalan dengan pola agregat, "
+                f"dipimpin oleh kelompok <b>{escape(dom_kab1_nama)}</b> ({format_angka(dom_kab1_val)})."
+            )
+
+        cakupan_wilayah_teks = (
+            "nasional"
+            if pilihan_provinsi == "Semua Provinsi"
+            else f"Provinsi {escape(pilihan_provinsi)}"
+        )
+        teks_temuan_2 = (
+            f"Dari <b>{jumlah_kab:,}</b> Kabupaten/Kota pada cakupan {cakupan_wilayah_teks}, "
+            f"peringkat teratas ditempati oleh <b>{escape(str(kab1))}</b> ({escape(str(prov1))}, "
+            f"<b>{format_angka(val1)}</b>) dan <b>{escape(str(kab2))}</b> (<b>{format_angka(val2)}</b>). "
+            f"Angka ini melampaui rata-rata wilayah (<b>{format_angka(rata_kab)}</b>) serta jauh di atas "
+            f"wilayah terendah (<b>{escape(str(kab_min))}</b>, {format_angka(val_min)}). {catatan_lokal}"
+        )
+    else:
+        (kab_tunggal, prov_tunggal), val_tunggal = kab_agg.index[0], float(kab_agg.iloc[0])
+        grp_dom = str(grp_agg.index[0])
+        grp_dom_val = float(grp_agg.iloc[0])
+        teks_temuan_2 = (
+            f"Wilayah terpilih <b>{escape(str(kab_tunggal))}</b> ({escape(str(prov_tunggal))}) "
+            f"mencatat total konsumsi sebesar <b>{format_angka(val_tunggal)}</b> pada tahun {tahun_fokus}, "
+            f"dengan kontributor utama berasal dari kelompok <b>{escape(grp_dom)}</b> "
+            f"({format_angka(grp_dom_val)} atau <b>{grp_dom_val / total_fokus * 100:.2f}%</b>)."
+        )
+
+    st.markdown(
+        f"""
+        <div class="section-title">📌 Temuan Utama Keragaman Konsumsi Pangan ({tahun_fokus})</div>
+        <div class="section-caption">
+            Interpretasi otomatis dari grafik Treemap komposisi dan Horizontal Bar Chart peringkat antarwilayah sesuai filter aktif.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    col_t1, col_t2 = st.columns(2, gap="large")
+    with col_t1:
+        st.markdown(
+            f"""
+            <div class="insight-card">
+                <div class="insight-title">1. Dominasi Komposisi Kelompok &amp; Komoditas Utama</div>
+                <div class="insight-body">{teks_temuan_1}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with col_t2:
+        st.markdown(
+            f"""
+            <div class="insight-card insight-card-alt">
+                <div class="insight-title">2. Disparitas &amp; Kekhasan Pangan Antarwilayah</div>
+                <div class="insight-body">{teks_temuan_2}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+
+# ==============================================================================
+# MODUL PERAMALAN DERET WAKTU (TIME-SERIES FORECASTING)
+# ==============================================================================
+def redam_anomali_mad(y: np.ndarray) -> Tuple[np.ndarray, list[int]]:
+    """Mendeteksi dan meredam lonjakan anomali ekstrem memakai Modified Z-Score (MAD)."""
+    if len(y) < 4:
+        return y.copy(), []
+
+    med = float(np.median(y))
+    mad = float(np.median(np.abs(y - med)))
+    if mad <= 1e-9:
+        return y.copy(), []
+
+    mod_z = 0.6745 * (y - med) / mad
+    mask_anomali = np.abs(mod_z) > 3.5
+    if not mask_anomali.any() or int((~mask_anomali).sum()) < 2:
+        return y.copy(), []
+
+    y_clean = y.copy()
+    idx = np.arange(len(y), dtype=float)
+    y_clean[mask_anomali] = np.interp(idx[mask_anomali], idx[~mask_anomali], y[~mask_anomali])
+    indeks_anomali = [int(i) for i in np.where(mask_anomali)[0]]
+    return y_clean, indeks_anomali
+
+
+def proyeksi_deret_waktu(
+    years: np.ndarray,
+    values: np.ndarray,
+    horizon: int,
+    model_name: str,
+    redam_anomali: bool = True,
+) -> dict[str, object]:
+    """Memproyeksikan deret waktu tahunan menggunakan ARIMA(1,1,0), Holt, atau Theil-Sen."""
+    y_raw = values.astype(float)
+    n = len(y_raw)
+    if n < 2:
+        raise ValueError("Minimal dibutuhkan 2 tahun data historis untuk melakukan proyeksi.")
+
+    y_fit, indeks_anomali = (
+        redam_anomali_mad(y_raw) if redam_anomali else (y_raw.copy(), [])
+    )
+    future_years = np.arange(int(years[-1]) + 1, int(years[-1]) + horizon + 1, dtype=int)
+
+    if model_name == "ARIMA (1,1,0)":
+        diffs = np.diff(y_fit)
+        if len(diffs) >= 3:
+            X = np.column_stack([np.ones(len(diffs) - 1), diffs[:-1]])
+            coef, *_ = np.linalg.lstsq(X, diffs[1:], rcond=None)
+            c_ar = float(coef[0])
+            phi_ar = float(np.clip(coef[1], -0.7, 0.7))
+            # Fit in-sample
+            fitted = np.empty(n, dtype=float)
+            fitted[0] = y_fit[0]
+            fitted[1] = y_fit[1]
+            for t in range(2, n):
+                fitted[t] = max(0.0, y_fit[t - 1] + c_ar + phi_ar * diffs[t - 2])
+            resid = y_fit[2:] - fitted[2:]
+            sigma = float(np.std(resid, ddof=1)) if len(resid) > 1 else float(np.std(diffs))
+
+            preds = []
+            prev_y = float(y_fit[-1])
+            prev_d = float(diffs[-1])
+            for _ in range(horizon):
+                next_d = c_ar + phi_ar * prev_d
+                prev_y = max(0.0, prev_y + next_d)
+                preds.append(prev_y)
+                prev_d = next_d
+            y_pred = np.array(preds, dtype=float)
+        else:
+            drift = float(np.mean(diffs))
+            fitted = np.concatenate([[y_fit[0]], y_fit[:-1] + drift])
+            resid = y_fit[1:] - fitted[1:]
+            sigma = float(np.std(resid)) if len(resid) > 0 else 0.0
+            y_pred = np.maximum(0.0, y_fit[-1] + drift * np.arange(1, horizon + 1))
+
+        steps = np.sqrt(np.arange(1, horizon + 1, dtype=float))
+        margin = 1.96 * sigma * steps
+
+    elif model_name == "Holt's Exponential Smoothing":
+        phi_damp = 0.85
+        best_sse = float("inf")
+        best_params = (0.5, 0.3)
+        best_fitted = y_fit.copy()
+        best_state = (float(y_fit[-1]), 0.0)
+
+        for alpha in (0.2, 0.4, 0.6, 0.8):
+            for beta in (0.1, 0.3, 0.5, 0.7):
+                level = float(y_fit[0])
+                trend = float(y_fit[1] - y_fit[0])
+                f_vals = np.empty(n, dtype=float)
+                f_vals[0] = level
+                for t in range(1, n):
+                    f_vals[t] = max(0.0, level + phi_damp * trend)
+                    prev_level = level
+                    level = alpha * y_fit[t] + (1.0 - alpha) * (level + phi_damp * trend)
+                    trend = beta * (level - prev_level) + (1.0 - beta) * (phi_damp * trend)
+                sse = float(np.sum((y_fit[1:] - f_vals[1:]) ** 2))
+                if sse < best_sse:
+                    best_sse = sse
+                    best_params = (alpha, beta)
+                    best_fitted = f_vals
+                    best_state = (level, trend)
+
+        _ = best_params
+        fitted = best_fitted
+        final_level, final_trend = best_state
+        resid = y_fit[1:] - fitted[1:]
+        sigma = float(np.std(resid, ddof=1)) if len(resid) > 1 else float(np.std(resid))
+
+        preds = []
+        damp_sum = 0.0
+        for h in range(1, horizon + 1):
+            damp_sum += phi_damp**h
+            preds.append(max(0.0, final_level + damp_sum * final_trend))
+        y_pred = np.array(preds, dtype=float)
+        margin = 1.96 * sigma * np.sqrt(np.arange(1, horizon + 1, dtype=float))
+
+    else:
+        # Regresi Tren Robust (Theil-Sen Median Slope)
+        x = np.arange(n, dtype=float)
+        slopes = [
+            (y_fit[j] - y_fit[i]) / (j - i)
+            for i in range(n)
+            for j in range(i + 1, n)
+        ]
+        slope = float(np.median(slopes))
+        intercept = float(np.median(y_fit - slope * x))
+        fitted = np.maximum(0.0, intercept + slope * x)
+        resid = y_fit - fitted
+        sigma = float(np.std(resid, ddof=2)) if n > 2 else float(np.std(resid))
+
+        x_future = np.arange(n, n + horizon, dtype=float)
+        y_pred = np.maximum(0.0, intercept + slope * x_future)
+        x_mean = float(np.mean(x))
+        sxx = float(np.sum((x - x_mean) ** 2)) or 1.0
+        margin = 1.96 * sigma * np.sqrt(1.0 + 1.0 / n + ((x_future - x_mean) ** 2) / sxx)
+
+    lower = np.maximum(0.0, y_pred - margin)
+    upper = y_pred + margin
+
+    valid_mask = y_fit > 0
+    mape = (
+        float(np.mean(np.abs((y_fit[valid_mask] - fitted[valid_mask]) / y_fit[valid_mask])) * 100.0)
+        if valid_mask.any()
+        else 0.0
+    )
+    rmse = float(np.sqrt(np.mean((y_fit - fitted) ** 2)))
+    anomali_tahun = [int(years[i]) for i in indeks_anomali]
+
+    return {
+        "future_years": future_years,
+        "y_pred": y_pred,
+        "lower": lower,
+        "upper": upper,
+        "mape": mape,
+        "rmse": rmse,
+        "anomali_tahun": anomali_tahun,
+    }
+
+
+def buat_grafik_proyeksi(
+    df_scoped: pd.DataFrame,
+    target_mode: str,
+    model_name: str,
+    horizon: int,
+    redam_anomali: bool,
+) -> Tuple[go.Figure, pd.DataFrame, dict[str, object]]:
+    """Membangun grafik proyeksi interaktif beserta tabel ringkas dan metrik akurasi."""
+    fig = go.Figure()
+    baris_tabel: list[dict[str, object]] = []
+    meta_ringkas: dict[str, object] = {}
+
+    if target_mode == "Total Konsumsi Agregat":
+        seri_dict = {
+            "Total Konsumsi": df_scoped.groupby("Tahun")["Konsumsi_Pangan"]
+            .sum()
+            .sort_index()
+        }
+    elif target_mode == "Per Kelompok Bahan Pangan":
+        top_groups = (
+            df_scoped.groupby("Kelompok_Bahan_Pangan")["Konsumsi_Pangan"]
+            .sum()
+            .nlargest(5)
+            .index.tolist()
+        )
+        seri_dict = {
+            grp: df_scoped[df_scoped["Kelompok_Bahan_Pangan"] == grp]
+            .groupby("Tahun")["Konsumsi_Pangan"]
+            .sum()
+            .sort_index()
+            for grp in top_groups
+        }
+    else:
+        top_kom = (
+            df_scoped.groupby("Komoditas")["Konsumsi_Pangan"]
+            .sum()
+            .nlargest(3)
+            .index.tolist()
+        )
+        seri_dict = {
+            kom: df_scoped[df_scoped["Komoditas"] == kom]
+            .groupby("Tahun")["Konsumsi_Pangan"]
+            .sum()
+            .sort_index()
+            for kom in top_kom
+        }
+
+    semua_tahun_hist = sorted(df_scoped["Tahun"].unique().tolist())
+    tahun_terakhir_hist = int(max(semua_tahun_hist))
+    semua_anomali: set[int] = set()
+    mape_list: list[float] = []
+    rmse_list: list[float] = []
+
+    for idx_seri, (nama_seri, s_hist) in enumerate(seri_dict.items()):
+        s_hist = s_hist.reindex(semua_tahun_hist, fill_value=0.0)
+        years_arr = s_hist.index.to_numpy(dtype=int)
+        vals_arr = s_hist.to_numpy(dtype=float)
+        warna = COLOR_PALETTE[idx_seri % len(COLOR_PALETTE)]
+
+        hasil = proyeksi_deret_waktu(
+            years=years_arr,
+            values=vals_arr,
+            horizon=horizon,
+            model_name=model_name,
+            redam_anomali=redam_anomali,
+        )
+        future_years = hasil["future_years"]
+        y_pred = hasil["y_pred"]
+        lower = hasil["lower"]
+        upper = hasil["upper"]
+        mape_list.append(float(hasil["mape"]))
+        rmse_list.append(float(hasil["rmse"]))
+        semua_anomali.update(hasil["anomali_tahun"])
+
+        # Garis Historis
+        fig.add_trace(
+            go.Scatter(
+                x=years_arr,
+                y=vals_arr,
+                mode="lines+markers",
+                name=f"{nama_seri} (Historis)",
+                line=dict(color=warna, width=3),
+                marker=dict(size=8, color=warna),
+                legendgroup=nama_seri,
+                hovertemplate=(
+                    f"<b>{nama_seri} (Historis)</b><br>"
+                    "Tahun: %{x}<br>Konsumsi: %{y:,.2f}<extra></extra>"
+                ),
+            )
+        )
+
+        # Sambungkan titik terakhir historis ke titik proyeksi
+        x_proj = np.concatenate([[years_arr[-1]], future_years])
+        y_proj = np.concatenate([[vals_arr[-1]], y_pred])
+
+        if target_mode == "Total Konsumsi Agregat":
+            fig.add_trace(
+                go.Scatter(
+                    x=np.concatenate([future_years, future_years[::-1]]),
+                    y=np.concatenate([upper, lower[::-1]]),
+                    fill="toself",
+                    fillcolor="rgba(16, 185, 129, 0.14)",
+                    line=dict(color="rgba(255,255,255,0)"),
+                    hoverinfo="skip",
+                    showlegend=True,
+                    name="Interval Kepercayaan 95%",
+                )
+            )
+
+        fig.add_trace(
+            go.Scatter(
+                x=x_proj,
+                y=y_proj,
+                mode="lines+markers",
+                name=f"{nama_seri} (Proyeksi)",
+                line=dict(color=warna, width=2.8, dash="dash"),
+                marker=dict(size=8, symbol="diamond", color=warna),
+                legendgroup=nama_seri,
+                hovertemplate=(
+                    f"<b>{nama_seri} (Proyeksi)</b><br>"
+                    "Tahun: %{x}<br>Proyeksi: %{y:,.2f}<extra></extra>"
+                ),
+            )
+        )
+
+        for i_h, thn_f in enumerate(future_years):
+            baris_tabel.append(
+                {
+                    "Kategori": nama_seri,
+                    "Tahun": int(thn_f),
+                    "Proyeksi_Konsumsi": round(float(y_pred[i_h]), 2),
+                    "Batas_Bawah_95": round(float(lower[i_h]), 2),
+                    "Batas_Atas_95": round(float(upper[i_h]), 2),
+                }
+            )
+
+        if idx_seri == 0:
+            meta_ringkas["nilai_akhir_hist"] = float(vals_arr[-1])
+            meta_ringkas["tahun_akhir_hist"] = int(years_arr[-1])
+            meta_ringkas["nilai_akhir_proj"] = float(y_pred[-1])
+            meta_ringkas["tahun_akhir_proj"] = int(future_years[-1])
+
+    fig.add_vline(
+        x=tahun_terakhir_hist,
+        line_dash="dot",
+        line_width=1.8,
+        line_color="rgba(148, 163, 184, 0.7)",
+        annotation_text="Batas Historis → Proyeksi",
+        annotation_position="top left",
+        annotation_font=dict(size=11),
+    )
+
+    fig = gaya_layout_plotly_umum(fig, tinggi=460)
+    fig.update_layout(
+        title=f"Proyeksi Konsumsi Pangan ({model_name}) — {target_mode}",
+        xaxis=dict(tickmode="linear", dtick=1, title="Tahun"),
+        yaxis=dict(title="Total Konsumsi Pangan", separatethousands=True),
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.18,
+            xanchor="center",
+            x=0.5,
+            title=None,
+        ),
+        margin=dict(l=20, r=25, t=58, b=95),
+        hovermode="x unified",
+    )
+
+    meta_ringkas["mape"] = float(np.mean(mape_list)) if mape_list else 0.0
+    meta_ringkas["rmse"] = float(np.mean(rmse_list)) if rmse_list else 0.0
+    meta_ringkas["anomali_tahun"] = sorted(semua_anomali)
+
+    df_proj_table = pd.DataFrame(baris_tabel)
+    return fig, df_proj_table, meta_ringkas
+
+
 # ==============================================================================
 # ANTARMUKA UTAMA APLIKASI
 # ==============================================================================
@@ -1439,6 +1950,162 @@ def main() -> None:
                     f"Data pembanding tahun {tahun_fokus - 1} tidak tersedia untuk "
                     "menghitung pertumbuhan YoY pada kuadran ini."
                 )
+
+    st.divider()
+
+    # ==========================================================================
+    # E2. RINGKASAN TEMUAN VISUAL (DINAMIS SESUAI FILTER AKTIF)
+    # ==========================================================================
+    tampilkan_ringkasan_temuan(
+        df_focus=df_focus,
+        tahun_fokus=tahun_fokus,
+        pilihan_provinsi=pilihan_provinsi,
+    )
+
+    st.divider()
+
+    # ==========================================================================
+    # E3. PROYEKSI KEBUTUHAN KONSUMSI PANGAN (TIME-SERIES FORECASTING)
+    # ==========================================================================
+    st.markdown(
+        """
+        <div class="section-title">🔮 Proyeksi Kebutuhan Konsumsi Pangan (Forecasting)</div>
+        <div class="section-caption">
+            Pemodelan deret waktu untuk memproyeksikan kebutuhan konsumsi pangan pada tahun-tahun mendatang berdasarkan pola historis wilayah &amp; kelompok terpilih.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if df_scoped["Tahun"].nunique() < 2:
+        st.info(
+            "Minimal dibutuhkan 2 tahun data historis pada filter aktif untuk menjalankan proyeksi deret waktu."
+        )
+    else:
+        fc1, fc2, fc3, fc4 = st.columns([1.25, 1.35, 0.9, 1.0])
+        with fc1:
+            target_proyeksi = st.selectbox(
+                "Target Proyeksi:",
+                options=[
+                    "Total Konsumsi Agregat",
+                    "Per Kelompok Bahan Pangan",
+                    "Top 3 Komoditas",
+                ],
+                index=0,
+                key="fc_target",
+            )
+        with fc2:
+            model_proyeksi = st.selectbox(
+                "Model Peramalan:",
+                options=[
+                    "ARIMA (1,1,0)",
+                    "Holt's Exponential Smoothing",
+                    "Regresi Tren Robust (Theil-Sen)",
+                ],
+                index=0,
+                key="fc_model",
+            )
+        with fc3:
+            horizon_proyeksi = st.slider(
+                "Horizon (Tahun):",
+                min_value=1,
+                max_value=5,
+                value=3,
+                step=1,
+                key="fc_horizon",
+            )
+        with fc4:
+            st.markdown("<div style='height: 1.65rem;'></div>", unsafe_allow_html=True)
+            redam_anomali = st.toggle(
+                "Redam Anomali (MAD)",
+                value=True,
+                key="fc_redam_anomali",
+                help="Meredam lonjakan ekstrem (mis. anomali tahun 2022) sebelum melatih parameter model agar proyeksi tetap stabil.",
+            )
+
+        fig_proj, df_proj_table, meta_proj = buat_grafik_proyeksi(
+            df_scoped=df_scoped,
+            target_mode=target_proyeksi,
+            model_name=model_proyeksi,
+            horizon=horizon_proyeksi,
+            redam_anomali=redam_anomali,
+        )
+        st.plotly_chart(fig_proj, width="stretch")
+
+        # Ringkasan Metrik Proyeksi
+        p_col1, p_col2, p_col3 = st.columns(3)
+        if target_proyeksi == "Total Konsumsi Agregat" and "nilai_akhir_proj" in meta_proj:
+            val_hist_akhir = float(meta_proj["nilai_akhir_hist"])
+            val_proj_akhir = float(meta_proj["nilai_akhir_proj"])
+            thn_hist_akhir = int(meta_proj["tahun_akhir_hist"])
+            thn_proj_akhir = int(meta_proj["tahun_akhir_proj"])
+            delta_proj_pct = (
+                ((val_proj_akhir - val_hist_akhir) / val_hist_akhir) * 100.0
+                if val_hist_akhir > 0
+                else 0.0
+            )
+            laju_tahunan = (val_proj_akhir - val_hist_akhir) / horizon_proyeksi
+            p_col1.metric(
+                label=f"Proyeksi Total ({thn_proj_akhir})",
+                value=format_angka(val_proj_akhir),
+                delta=f"{delta_proj_pct:+.2f}% vs {thn_hist_akhir}",
+            )
+            p_col2.metric(
+                label="Rata-rata Perubahan / Tahun",
+                value=f"{'+' if laju_tahunan >= 0 else ''}{format_angka(laju_tahunan)}",
+                delta=f"Horizon {horizon_proyeksi} tahun ke depan",
+                delta_color="off",
+            )
+        else:
+            p_col1.metric(
+                label="Jumlah Seri Diproyeksikan",
+                value=f"{df_proj_table['Kategori'].nunique()} seri",
+                delta=f"Tahun {int(df_proj_table['Tahun'].min())}–{int(df_proj_table['Tahun'].max())}",
+                delta_color="off",
+            )
+            p_col2.metric(
+                label="Model Aktif",
+                value=model_proyeksi.split(" (")[0],
+                delta=f"Horizon +{horizon_proyeksi} tahun",
+                delta_color="off",
+            )
+
+        p_col3.metric(
+            label="Galat In-Sample (MAPE)",
+            value=f"{meta_proj['mape']:.2f}%",
+            delta=f"RMSE: {format_angka(float(meta_proj['rmse']))}",
+            delta_color="off",
+        )
+
+        catatan_anomali = (
+            f" Tahun anomali terdeteksi & diredam saat fitting: {', '.join(map(str, meta_proj['anomali_tahun']))}."
+            if redam_anomali and meta_proj["anomali_tahun"]
+            else ""
+        )
+        st.caption(
+            f"Catatan metodologi: Proyeksi dihitung dari {df_scoped['Tahun'].nunique()} titik "
+            "observasi tahunan historis sehingga hasil bersifat indikatif."
+            f"{catatan_anomali}"
+        )
+
+        with st.expander("Lihat Tabel Rincian Proyeksi", expanded=False):
+            st.dataframe(
+                df_proj_table,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "Tahun": st.column_config.NumberColumn("Tahun", format="%d"),
+                    "Proyeksi_Konsumsi": st.column_config.NumberColumn(
+                        "Proyeksi Konsumsi", format="%.2f"
+                    ),
+                    "Batas_Bawah_95": st.column_config.NumberColumn(
+                        "Batas Bawah (95%)", format="%.2f"
+                    ),
+                    "Batas_Atas_95": st.column_config.NumberColumn(
+                        "Batas Atas (95%)", format="%.2f"
+                    ),
+                },
+            )
 
     st.divider()
 
